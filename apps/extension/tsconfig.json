@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["chrome", "vite/client"],
+    "jsx": "react-jsx",
+    "baseUrl": "src",
+    "paths": {
+      "@engine/*": ["../../packages/engine/src/*"],
+      "@ui/*": ["../../src/ui/*"]
+    }
+  },
+  "include": ["src"],
+  "references": []
+}

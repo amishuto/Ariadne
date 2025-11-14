@@ -1,0 +1,16 @@
+{
+  "name": "context-compass-ext",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "clean": "rm -rf dist",
+    "build": "npm run clean && node build.mjs",
+    "dev": "nodemon --watch src --ext ts,html,css --exec \"node build.mjs\""
+  },
+  "devDependencies": {
+    "esbuild": "^0.21.5",
+    "nodemon": "^3.1.4",
+    "typescript": "^5.5.4"
+  }
+}

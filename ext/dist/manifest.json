@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "Context Compass",
+  "version": "0.1.0",
+  "description": "Local-only HUD for internal/external context awareness.",
+  "permissions": ["activeTab", "storage", "scripting"],
+  "host_permissions": ["<all_urls>"],
+  "action": {
+    "default_title": "Context Compass",
+    "default_popup": "popup/index.html"
+  },
+  "background": {
+    "service_worker": "background/service_worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content/content_script.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "options_page": "options/index.html"
+}

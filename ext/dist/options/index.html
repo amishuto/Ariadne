@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <title>Context Compass 設定</title>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap" />
+    <style>
+      body { font-family: 'Inter', sans-serif; margin: 0; background: #0f1115; color: #f1f5f9; }
+      main { max-width: 720px; margin: 0 auto; padding: 32px 24px 48px; display: flex; flex-direction: column; gap: 32px; }
+      section { background: #151921; border: 1px solid #232838; border-radius: 16px; padding: 24px; }
+      h1 { margin: 0 0 8px; }
+      label { display: block; font-size: 14px; margin-bottom: 6px; color: #a9acb4; }
+      input[type="range"] { width: 100%; }
+      .slider-row { margin-bottom: 18px; }
+      .group { display: grid; gap: 20px; }
+      button { border: none; border-radius: 999px; padding: 10px 18px; font-weight: 600; cursor: pointer; }
+      .primary { background: #2563eb; color: #fff; }
+      .danger { background: #b91c1c; color: #fff; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <section>
+        <h1>スコアの重み</h1>
+        <div id="weights" class="group"></div>
+      </section>
+      <section>
+        <h2>アイコン閾値</h2>
+        <div id="thresholds" class="group"></div>
+      </section>
+      <section>
+        <h2>テーマ</h2>
+        <label><input type="radio" name="theme" value="default" checked /> 標準</label>
+        <label><input type="radio" name="theme" value="cvd-safe" /> CVDセーフ（青↔橙）</label>
+      </section>
+      <section>
+        <h2>データ</h2>
+        <div style="display:flex; gap:12px; flex-wrap:wrap;">
+          <button id="export" class="primary">エクスポート</button>
+          <button id="purge" class="danger">全削除</button>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="index.ts"></script>
+  </body>
+</html>

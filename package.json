@@ -1,0 +1,32 @@
+{
+  "name": "context-compass",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/extension",
+    "packages/engine",
+    "packages/llm-port"
+  ],
+  "scripts": {
+    "build": "npm run build -w packages/engine && npm run build -w apps/extension",
+    "dev": "npm run dev -w apps/extension",
+    "lint": "eslint .",
+    "test": "npm run test -w packages/engine"
+  },
+  "devDependencies": {
+    "@eslint/js": "^8.57.0",
+    "@types/chrome": "^0.0.269",
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "@typescript-eslint/eslint-plugin": "^7.17.0",
+    "@typescript-eslint/parser": "^7.17.0",
+    "eslint": "^8.57.0",
+    "eslint-plugin-react": "^7.34.4",
+    "eslint-plugin-react-hooks": "^4.6.2",
+    "eslint-plugin-react-refresh": "^0.4.7",
+    "prettier": "^3.3.2",
+    "typescript": "^5.5.4",
+    "vitest": "^2.0.5"
+  }
+}
