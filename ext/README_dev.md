@@ -1,0 +1,5 @@
+## Poster-aligned telemetry
+Evidence (E) is now the weighted blend of four densities measured per 1,000 words: external citations, quote-like tokens, numeric tokens (including % and years), and certainty cues. Each component is min–max scaled by the empirical caps from the spec and then aggregated (0.35/0.25/0.25/0.15). Curation (C) converts four binary signals (recommendation blocks, infinite scroll, third-party vendor scripts, UTM-like params) into a logistic score between 0 and 1. Deviation (D) always compares the current bag-of-entities vector against the previous EWMA baseline (b_{t-1}) before updating, while Novelty (N) is `1 - max cosine` over the last 10 casefiles.
+
+## Queries & perf instrumentation
+Both HUD buttons share the same keyphrase-driven builders: 「別視点」 runs `buildAltPerspectiveQuery` (domain exclusion + OR phrases) and 「一次情報」 uses `buildPrimarySourceQuery` (gov/edu/doi + PDF filter). The perf tracer (`common/perf.ts`) wraps HUD render and click handlers; once 50 samples accumulate per label the console logs the running p95 so we can keep an eye on regressions.

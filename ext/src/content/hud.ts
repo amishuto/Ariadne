@@ -1,5 +1,7 @@
 import type { HudStatePayload, Lens } from '../common/types';
 import { pickIconColor, type Axis, type Scheme } from '../ui/colors';
+import { buildAltPerspectiveQuery, buildPrimarySourceQuery } from '../common/query';
+import { Perf } from '../common/perf';
 
 let root: ShadowRoot | null = null;
 let wrap: HTMLElement | null = null;
@@ -9,6 +11,8 @@ let vizMode: 'map' | 'radar' = 'map';
 let weightCache: Record<string, number> = { diversity: 0.6, evidence: 0.7, arousal: 0.3 };
 let activeLens: Lens = 'epistemic';
 type LensPreset = 'evidence' | 'explore' | 'calm';
+const renderPerf = new Perf();
+const actionPerf = new Perf();
 
 export function mountHud() {
   if (document.getElementById('cc-hud-host')) return;
@@ -32,8 +36,11 @@ export function mountHud() {
 }
 
 export function renderHud(state: HudStatePayload) {
+  renderPerf.start('hud-render');
   latestState = normalizeState(state);
   render();
+  renderPerf.end('hud-render');
+  maybeLogPerf('hud-render', renderPerf);
 }
 
 function render() {
@@ -103,6 +110,18 @@ function toggleVizMode() {
 }
 
 function openAction(kind: 'counter' | 'evidence') {
+  if (kind === 'counter' || kind === 'evidence') {
+    const label = `hud-${kind}`;
+    actionPerf.start(label);
+    const query = buildQuery(kind);
+    if (query) {
+      window.open(`https://www.google.com/search?q=${encodeURIComponent(query)}`, '_blank');
+      actionPerf.end(label);
+      maybeLogPerf(label, actionPerf);
+      return;
+    }
+    actionPerf.end(label);
+  }
   const links = latestState?.actionLinks?.[kind] ?? [];
   const validLinks = links.filter(Boolean);
   const targets = validLinks.length ? validLinks : buildFallbackLinks(kind);
@@ -559,7 +578,32 @@ function buildFallbackLinks(kind: 'counter' | 'evidence'): string[] {
   ];
 }
 
-type PageMetaSnapshot = { url: string; title: string; summary: string[] };
+function buildQuery(kind: 'counter' | 'evidence'): string | null {
+  const meta = getPageMetaSnapshot();
+  const title = meta?.title || document.title || '';
+  const bodySample =
+    meta?.bodySample || document.body?.innerText?.replace(/\s+/g, ' ').slice(0, 2000) || '';
+  const domain = meta?.domain || location.hostname || '';
+  if (!title && !bodySample) return null;
+  if (kind === 'counter') {
+    return buildAltPerspectiveQuery(title, bodySample, domain);
+  }
+  return buildPrimarySourceQuery(title, bodySample);
+}
+
+function maybeLogPerf(label: string, perf: Perf) {
+  if (perf.count() >= 50) {
+    console.info(`[CC Perf] ${label} p95=${perf.p95().toFixed(1)}ms`);
+  }
+}
+
+type PageMetaSnapshot = {
+  url: string;
+  title: string;
+  summary: string[];
+  domain?: string;
+  bodySample?: string;
+};
 
 function getPageMetaSnapshot(): PageMetaSnapshot | null {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

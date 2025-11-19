@@ -1,5 +1,19 @@
+// src/common/constants.ts
+var EVIDENCE_MAX_PER_K = {
+  citationsPerK: 8,
+  quoteLikePerK: 12,
+  numericPerK: 30,
+  certaintyCuePerK: 15
+};
+var CURATION_WEIGHTS = {
+  hasRecBlocks: 1.2,
+  hasInfiniteScroll: 1,
+  hasExtVendorScripts: 0.8,
+  hasUtmParams: 0.6
+};
+
 // src/common/scorer.ts
-var EPS = 1e-6;
+var UTM_PARAMS = /(utm_|si=|algo=)/i;
 function computeScores(pf, tf, ev, history) {
   const diversity = 1 - hhi(history.domainProbs) * 0.6 + evenness(history.topicClusters) * 0.4;
   const confirmation = sigmoid(2 * corr(tf.stanceProxy, mean(history.rollingStance)));
@@ -11,12 +25,18 @@ function computeScores(pf, tf, ev, history) {
     history.sessionSplits
   ]);
   const agency = ratio(history.selfInitiated, history.selfInitiated + history.recommended + history.autoNext);
-  const algoInfluence = computeCurationScore(pf, ev);
+  const curationSignals = deriveCurationSignals(pf);
+  const algoInfluence = computeCurationScore(curationSignals);
   const bubble = 0.5 * median(history.recentSimilarities) + 0.5 * hhi(history.sourceProbs);
   const persuasion = clamp(0.5 * tf.persuasionCue + 0.2 * pf.emphasisMarks / 20 + 0.3 * tf.arousalCue);
-  const evidenceThin = clamp(
-    1 - normalize([pf.linkStats.citations, pf.numericTokenCount, pf.quoteLikeCount, tf.certaintyCue])
-  );
+  const evidenceScore = computeEvidenceScore({
+    tokens: pf.tokenCount || Math.max(1, pf.textSample.split(/\s+/).length),
+    citations: pf.linkStats.citations,
+    quoteLike: pf.quoteLikeCount,
+    numericTokens: pf.numericTokenCount,
+    certaintyCues: tf.certaintyCue
+  });
+  const evidenceThin = clamp(1 - evidenceScore);
   return {
     diversity,
     confirmation,
@@ -75,7 +95,7 @@ function computeBreakdown(pf, tf, history, scores, baselines) {
 }
 function computeLensPoint(pf, tf, ev, history, lens, evidenceThin) {
   const evidence = clamp01(1 - evidenceThin);
-  const curation = computeCurationScore(pf, ev);
+  const curation = computeCurationScore(deriveCurationSignals(pf));
   const stanceMean = mean(history.rollingStance);
   const stanceDeviation = clamp01(Math.abs(tf.stanceProxy - stanceMean));
   const novelty = clamp01(1 - Math.max(0, ...history.recentSimilarities));
@@ -89,14 +109,41 @@ function computeLensPoint(pf, tf, ev, history, lens, evidenceThin) {
       return { x: evidence, y: curation };
   }
 }
-function computeCurationScore(pf, ev) {
-  return sigmoid(
-    1.1 * Number(pf.hasInfiniteScroll) + 0.8 * pf.recBlockCount + 0.6 * Number(/(utm_|si=|algo=)/i.test(pf.url)) + 0.7 * (pf.extScriptVendors.length > 0 ? 1 : 0) + 0.9 * (ev.nextHop === "recommended" ? 1 : 0) - 2
-  );
+function computeEvidenceScore(input, weights = { c: 0.35, q: 0.25, n: 0.25, s: 0.15 }) {
+  const tokens = Math.max(1, input.tokens);
+  const perCitation = perK(input.citations, tokens);
+  const perQuote = perK(input.quoteLike, tokens);
+  const perNumeric = perK(input.numericTokens, tokens);
+  const perCertainty = perK(input.certaintyCues, tokens);
+  const pC = minmax01(perCitation, EVIDENCE_MAX_PER_K.citationsPerK);
+  const pQ = minmax01(perQuote, EVIDENCE_MAX_PER_K.quoteLikePerK);
+  const pN = minmax01(perNumeric, EVIDENCE_MAX_PER_K.numericPerK);
+  const pS = minmax01(perCertainty, EVIDENCE_MAX_PER_K.certaintyCuePerK);
+  const raw = weights.c * pC + weights.q * pQ + weights.n * pN + weights.s * pS;
+  return clamp(raw);
+}
+function computeCurationScore(signals) {
+  const z = (signals.hasRecBlocks ? CURATION_WEIGHTS.hasRecBlocks : 0) + (signals.hasInfiniteScroll ? CURATION_WEIGHTS.hasInfiniteScroll : 0) + (signals.hasExtVendorScripts ? CURATION_WEIGHTS.hasExtVendorScripts : 0) + (signals.hasUtmParams ? CURATION_WEIGHTS.hasUtmParams : 0);
+  return clamp(sigmoid(z));
 }
 function ratio(a, b) {
   if (b <= 0) return 0;
   return Math.max(0, Math.min(1, a / b));
+}
+function deriveCurationSignals(pf) {
+  return {
+    hasRecBlocks: pf.recBlockCount > 0,
+    hasInfiniteScroll: pf.hasInfiniteScroll,
+    hasExtVendorScripts: pf.extScriptVendors.length > 0,
+    hasUtmParams: UTM_PARAMS.test(pf.url)
+  };
+}
+function perK(count, tokens) {
+  return count / Math.max(1, tokens / 1e3);
+}
+function minmax01(value, maxValue) {
+  const z = value / Math.max(1e-9, maxValue);
+  return Math.max(0, Math.min(1, z));
 }
 function perMinute(value, seconds) {
   if (seconds <= 0) return 0;
@@ -108,6 +155,9 @@ function sigmoid(x) {
 function clamp(value) {
   if (Number.isNaN(value)) return 0;
   return Math.max(0, Math.min(1, value));
+}
+function clamp01(value) {
+  return clamp(value);
 }
 function hhi(probs) {
   return Object.values(probs).reduce((sum, p) => sum + p * p, 0);
@@ -132,47 +182,11 @@ function normalizeZ(values) {
   const score = values.reduce((acc, v) => acc + (v - meanValue) / std, 0) / values.length;
   return clamp(0.5 + score / 6);
 }
-function normalize(arr) {
-  const max = Math.max(...arr, EPS);
-  return arr.reduce((acc, v) => acc + v / max, 0) / arr.length;
-}
 function median(values) {
   if (!values.length) return 0;
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-}
-
-// src/common/featureizer.ts
-var ANTI_JA = ["\u6279\u5224", "\u61F8\u5FF5", "\u554F\u984C\u70B9", "\u30C7\u30E1\u30EA\u30C3\u30C8", "\u53CD\u5BFE", "\u30EA\u30B9\u30AF", "\u7570\u8AD6"];
-var ANTI_EN = ["criticism", "concerns", "risks", "downsides", "counterarguments"];
-var PRO_JA = ["\u30E1\u30EA\u30C3\u30C8", "\u5229\u70B9", "\u52B9\u679C", "\u652F\u6301", "\u6839\u62E0"];
-var PRO_EN = ["benefits", "supporting evidence", "advantages", "support"];
-function buildAltQueries(seed) {
-  const base = seed.base?.trim() || "context";
-  const lang = seed.lang ?? "en";
-  const stance = seed.stance ?? 0;
-  const focusTerms = stance >= 0 ? lang === "ja" ? ANTI_JA : ANTI_EN : lang === "ja" ? PRO_JA : PRO_EN;
-  const queryTail = focusTerms.join(" OR ");
-  const excluded = seed.domain ? ` -site:${seed.domain}` : "";
-  const recency = "&tbm=nws&tbs=qdr:w";
-  return [
-    `https://www.google.com/search?q=${encodeURIComponent(`${base} (${queryTail})${excluded}`)}${recency}`,
-    `https://en.wikipedia.org/wiki/Special:Search?search=${encodeURIComponent(base)}`,
-    `https://www.google.com/search?q=${encodeURIComponent(`${base} site:note.com OR site:medium.com (${queryTail})${excluded}`)}`
-  ];
-}
-function buildEvidenceLinks(seed) {
-  const base = seed.base?.trim() || "context";
-  const links = [
-    `https://www.google.com/search?q=${encodeURIComponent(`${base} site:doi.org OR site:arxiv.org filetype:pdf`)}`,
-    `https://www.google.com/search?q=${encodeURIComponent(`${base} site:.gov OR site:.edu OR site:*.go.jp`)}`,
-    `https://ourworldindata.org/search?q=${encodeURIComponent(base)}`
-  ];
-  if (seed.doi) {
-    links.unshift(`https://doi.org/${seed.doi}`);
-  }
-  return links;
 }
 
 // src/background/history.ts
@@ -286,6 +300,53 @@ async function applyIconState(state) {
   await chrome.action.setBadgeText({ text: state.badge });
   await chrome.action.setBadgeBackgroundColor({ color: "#111" });
   await chrome.action.setTitle({ title: `\u72B6\u614B: ${state.reason.join(" / ")}` });
+}
+
+// src/common/phrase.ts
+var JA_STOPS = /* @__PURE__ */ new Set(["\u3053\u3068", "\u3082\u306E", "\u3053\u308C", "\u305D\u308C", "\u305F\u3081", "\u3088\u3046", "\u3055\u3093", "\u3067\u3059", "\u307E\u3059", "\u3059\u308B", "\u3044\u308B", "\u3042\u308B", "\u306A\u308B"]);
+var EN_STOPS = /* @__PURE__ */ new Set(["the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with", "by", "is", "are", "was", "were"]);
+function extractKeyphrases(title, bodySample, maxTerms = 5) {
+  const segmenter = typeof Intl.Segmenter !== "undefined" ? new Intl.Segmenter("ja", { granularity: "word" }) : null;
+  const tokens = [];
+  const pushTok = (t) => {
+    const s = t.trim();
+    if (!s) return;
+    if (/^[\p{P}\p{S}]+$/u.test(s)) return;
+    tokens.push(s);
+  };
+  const feed = (txt) => {
+    if (segmenter) {
+      for (const part of segmenter.segment(txt)) pushTok(part.segment);
+    } else {
+      for (const part of txt.split(/[\s\u3000、。・,.:;!?()\[\]{}"“”『』]+/)) pushTok(part);
+    }
+  };
+  feed(title);
+  feed(bodySample.slice(0, 800));
+  const score = /* @__PURE__ */ new Map();
+  tokens.forEach((token, index) => {
+    const isJa = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(token);
+    const isEn = /[A-Za-z]/.test(token);
+    if (isJa && (JA_STOPS.has(token) || token.length <= 1)) return;
+    if (isEn && (EN_STOPS.has(token.toLowerCase()) || token.length <= 2)) return;
+    const properBonus = /^[A-Z]/.test(token) || /[\p{Script=Han}][\p{Script=Katakana}]/u.test(token) ? 0.5 : 0;
+    const posBonus = Math.max(0, 1 - index / 20);
+    const next = (score.get(token) || 0) + 1 + properBonus + posBonus;
+    score.set(token, next);
+  });
+  return [...score.entries()].map(([text, sc]) => ({ text, score: sc })).filter((k) => k.text.length <= 12).sort((a, b) => b.score - a.score).slice(0, maxTerms);
+}
+
+// src/common/query.ts
+function buildAltPerspectiveQuery(title, bodySample, domain) {
+  const keys = extractKeyphrases(title, bodySample, 4).map((k) => `"${k.text}"`);
+  const terms = keys.length ? keys.join(" OR ") : `"${title.slice(0, 60)}"`;
+  return `(${terms}) -site:${domain} -site:news.google.com`;
+}
+function buildPrimarySourceQuery(title, bodySample) {
+  const keys = extractKeyphrases(title, bodySample, 3).map((k) => `"${k.text}"`);
+  const terms = keys.length ? keys.join(" OR ") : `"${title.slice(0, 60)}"`;
+  return `(${terms}) (site:gov OR site:edu OR site:doi.org) filetype:pdf`;
 }
 
 // src/background/service_worker.ts
@@ -485,13 +546,17 @@ function median2(values) {
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
-function buildActionPayload(ctx, pf, tf) {
-  const seed = prepareSearchSeed(ctx, pf, tf);
-  const counter = buildAltQueries(seed);
-  const evidence = buildEvidenceLinks(seed);
+function buildActionPayload(ctx, pf, _tf) {
+  const title = pf.title || ctx.title || "";
+  const bodySample = pf.textSample || "";
+  const altQuery = buildAltPerspectiveQuery(title, bodySample, pf.domain || ctx.canonical);
+  const primaryQuery = buildPrimarySourceQuery(title, bodySample);
+  const counter = [`https://www.google.com/search?q=${encodeURIComponent(altQuery)}`];
+  const evidence = [`https://www.google.com/search?q=${encodeURIComponent(primaryQuery)}`];
+  const phrases = extractKeyphrases(title, bodySample, 4).map((k) => k.text);
   const debug = {
-    keyPhrases: seed.terms,
-    excludedDomains: seed.domain ? [seed.domain] : []
+    keyPhrases: phrases,
+    excludedDomains: pf.domain ? [pf.domain] : []
   };
   return { counter, evidence, debug };
 }
@@ -511,58 +576,5 @@ function buildSlrcBlock(scores, pf, reasons) {
     risk = "\u5927\u304D\u306A\u504F\u308A\u306F\u691C\u51FA\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002\u7570\u306A\u308B\u8996\u70B9\u3092\u5B9A\u671F\u7684\u306B\u78BA\u8A8D\u3057\u307E\u3057\u3087\u3046\u3002";
   }
   return { state, risk, reasons: reasons.slice(0, 2) };
-}
-function dedupeStrings(values) {
-  const seen = /* @__PURE__ */ new Set();
-  const out = [];
-  values.forEach((value) => {
-    if (value && !seen.has(value)) {
-      seen.add(value);
-      out.push(value);
-    }
-  });
-  return out;
-}
-function hostnameFrom(url) {
-  try {
-    return new URL(url).hostname;
-  } catch {
-    return url;
-  }
-}
-function prepareSearchSeed(ctx, pf, tf) {
-  const candidateLists = [
-    tf.topicTokens ?? [],
-    ctx.tokens ?? [],
-    tf.namedEntities ?? [],
-    ctx.entities ?? [],
-    pf.namedEntities ?? [],
-    [ctx.title ?? "", pf.title ?? "", pf.domain ?? ""]
-  ];
-  const normalized = dedupeStrings(
-    candidateLists.flat().map((term) => normalizeTerm(term)).filter((term) => term && term.length > 1)
-  );
-  const fallbackTerms = (ctx.title || pf.title || pf.url || "context").split(/[\s、。]+/).map((word) => word.trim()).filter((word) => word.length > 1);
-  const terms = (normalized.length ? normalized : fallbackTerms).slice(0, 5);
-  const lang = ctx.lang?.startsWith("ja") ? "ja" : "en";
-  const domain = hostnameFrom(ctx.canonical || pf.url || pf.domain);
-  const base = composeBaseString(terms.length ? terms : fallbackTerms.slice(0, 3));
-  return {
-    base: base || composeBaseString(fallbackTerms.slice(0, 3)) || "context",
-    lang,
-    stance: tf.stanceProxy ?? 0,
-    domain,
-    doi: ctx.doi,
-    terms: terms.slice(0, 4)
-  };
-}
-function composeBaseString(terms) {
-  const cleaned = terms.map((term) => term.replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, 4);
-  if (!cleaned.length) return "";
-  return cleaned.map((term) => /\s/.test(term) ? `"${term}"` : term).join(" ");
-}
-function normalizeTerm(term) {
-  if (!term) return "";
-  return term.replace(/\s+/g, " ").trim();
 }
 //# sourceMappingURL=service_worker.js.map

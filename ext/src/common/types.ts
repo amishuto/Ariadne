@@ -16,6 +16,7 @@ export type PageFacts = {
     numeric: number;
   };
   textSample: string;
+  tokenCount: number;
   numericTokenCount: number;
   quoteLikeCount: number;
   emphasisMarks: number;

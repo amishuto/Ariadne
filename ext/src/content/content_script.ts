@@ -22,7 +22,9 @@ const context = buildContextFromDOM();
 const pageMeta = {
   url: facts.url,
   title: facts.title,
-  summary: buildLocalSummary(facts.textSample)
+  summary: buildLocalSummary(facts.textSample),
+  domain: facts.domain,
+  bodySample: facts.textSample.slice(0, 2000)
 };
 declare global {
   interface Window {

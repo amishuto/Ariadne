@@ -1,5 +1,8 @@
 import type { PageContext, PageFacts, SessionEvents, TextFeatures } from './types';
 
+// TODO: 画像内テキストや iframe 深部の巡回は次版で OCR/サブルート対応予定。
+// TODO: 日本語複合語の精度向上にはローカル辞書（例：kuromoji）の組込みを検討する。
+
 const RECOMMENDATION_LABELS = [/おすすめ/i, /for you/i, /関連/i];
 const CITATION_SUFFIX = /\.(pdf|gov|edu)$/i;
 const ALGO_PARAMS = /(utm_|si=|algo=)/i;
@@ -7,10 +10,7 @@ const EMOTION_WORDS = ['衝撃', '驚愕', 'shock', 'angry', 'fear', 'panic', 'u
 const PERSUASION_WORDS = ['今すぐ', '限定', 'fear', 'enemy', 'secret', 'deny'];
 const SUPPORT_WORDS = ['賛成', '支持', '推進', 'benefit', 'support', 'advocate'];
 const CRITIC_WORDS = ['反対', '批判', '懸念', 'oppose', 'concern', 'risk'];
-const ANTI_JA = ['批判', '懸念', '問題点', 'デメリット', '反対', 'リスク', '異論'];
-const ANTI_EN = ['criticism', 'concerns', 'risks', 'downsides', 'counterarguments'];
-const PRO_JA = ['メリット', '利点', '効果', '支持', '根拠'];
-const PRO_EN = ['benefits', 'supporting evidence', 'advantages', 'support'];
+const CERTAINTY_WORDS = ['必ず', '断言', '明らか', '絶対', '確実', '間違いなく', 'definitely', 'certainly', 'undeniable', 'must', 'guaranteed'];
 
 const STOPWORDS_EN = new Set([
   'the',
@@ -87,6 +87,7 @@ export function collectPageFacts(): PageFacts {
     numeric: links.filter((a) => /\d/.test(a.textContent ?? '')).length
   };
   const textSample = extractBodyText();
+  const tokenCount = tokenize(textSample).length;
   const numericTokenCount = (textSample.match(/\b\d+(\.\d+)?%?/g) || []).length;
   const quoteLikeCount = (textSample.match(/[「」"'《》]/g) || []).length;
   const emphasisMarks = (textSample.match(/[!！?？]/g) || []).length;
@@ -104,6 +105,7 @@ export function collectPageFacts(): PageFacts {
     headings,
     linkStats,
     textSample,
+    tokenCount,
     numericTokenCount,
     quoteLikeCount,
     emphasisMarks,
@@ -126,7 +128,7 @@ export function extractTextFeatures(pf: PageFacts): TextFeatures {
   const topicTokens = rake(pf.textSample, tokens);
   const polarity = sentiment(tokens);
   const arousalCue = clamp(countMatches(tokens, EMOTION_WORDS) / Math.max(tokens.length, 1));
-  const certaintyCue = clamp((pf.numericTokenCount + pf.quoteLikeCount) / 80);
+  const certaintyCueCount = countMatches(tokens, CERTAINTY_WORDS);
   const modalityAssertive = clamp(pf.quoteLikeCount / Math.max(pf.textSample.length / 500, 1));
   const stanceProxy =
     stanceScore(tokens) || stanceLexiconScore(pf.textSample, pf.lang?.startsWith('ja') ? 'ja' : 'en');
@@ -135,7 +137,7 @@ export function extractTextFeatures(pf: PageFacts): TextFeatures {
     topicTokens,
     polarity,
     arousalCue,
-    certaintyCue,
+    certaintyCue: certaintyCueCount,
     modalityAssertive,
     stanceProxy,
     persuasionCue,
@@ -335,43 +337,6 @@ export function buildContextFromDOM(doc: Document = document): PageContext {
     lang,
     doi
   };
-}
-
-export type SearchSeed = {
-  base: string;
-  lang: 'ja' | 'en';
-  stance: number;
-  domain: string;
-  doi?: string | null;
-  terms: string[];
-};
-
-export function buildAltQueries(seed: SearchSeed): string[] {
-  const base = seed.base?.trim() || 'context';
-  const lang = seed.lang ?? 'en';
-  const stance = seed.stance ?? 0;
-  const focusTerms = stance >= 0 ? (lang === 'ja' ? ANTI_JA : ANTI_EN) : lang === 'ja' ? PRO_JA : PRO_EN;
-  const queryTail = focusTerms.join(' OR ');
-  const excluded = seed.domain ? ` -site:${seed.domain}` : '';
-  const recency = '&tbm=nws&tbs=qdr:w';
-  return [
-    `https://www.google.com/search?q=${encodeURIComponent(`${base} (${queryTail})${excluded}`)}${recency}`,
-    `https://en.wikipedia.org/wiki/Special:Search?search=${encodeURIComponent(base)}`,
-    `https://www.google.com/search?q=${encodeURIComponent(`${base} site:note.com OR site:medium.com (${queryTail})${excluded}`)}`
-  ];
-}
-
-export function buildEvidenceLinks(seed: SearchSeed): string[] {
-  const base = seed.base?.trim() || 'context';
-  const links = [
-    `https://www.google.com/search?q=${encodeURIComponent(`${base} site:doi.org OR site:arxiv.org filetype:pdf`)}`,
-    `https://www.google.com/search?q=${encodeURIComponent(`${base} site:.gov OR site:.edu OR site:*.go.jp`)}`,
-    `https://ourworldindata.org/search?q=${encodeURIComponent(base)}`
-  ];
-  if (seed.doi) {
-    links.unshift(`https://doi.org/${seed.doi}`);
-  }
-  return links;
 }
 
 function metaContent(doc: Document, attrName: 'name' | 'property', value: string): string | null {

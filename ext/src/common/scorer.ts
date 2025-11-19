@@ -1,3 +1,4 @@
+import { CURATION_WEIGHTS, EVIDENCE_MAX_PER_K } from './constants';
 import type {
   FeatureBaselines,
   HistoryWindow,
@@ -9,7 +10,14 @@ import type {
   TextFeatures
 } from './types';
 
-const EPS = 1e-6;
+const UTM_PARAMS = /(utm_|si=|algo=)/i;
+
+type CurationSignals = {
+  hasRecBlocks: boolean;
+  hasInfiniteScroll: boolean;
+  hasExtVendorScripts: boolean;
+  hasUtmParams: boolean;
+};
 
 export function computeScores(pf: PageFacts, tf: TextFeatures, ev: SessionEvents, history: HistoryWindow): Scores {
   const diversity = 1 - hhi(history.domainProbs) * 0.6 + evenness(history.topicClusters) * 0.4;
@@ -23,13 +31,18 @@ export function computeScores(pf: PageFacts, tf: TextFeatures, ev: SessionEvents
   ]);
   const agency = ratio(history.selfInitiated, history.selfInitiated + history.recommended + history.autoNext);
 
-  const algoInfluence = computeCurationScore(pf, ev);
+  const curationSignals = deriveCurationSignals(pf);
+  const algoInfluence = computeCurationScore(curationSignals);
   const bubble = 0.5 * median(history.recentSimilarities) + 0.5 * hhi(history.sourceProbs);
   const persuasion = clamp(0.5 * tf.persuasionCue + 0.2 * pf.emphasisMarks / 20 + 0.3 * tf.arousalCue);
-  const evidenceThin = clamp(
-    1 -
-      normalize([pf.linkStats.citations, pf.numericTokenCount, pf.quoteLikeCount, tf.certaintyCue])
-  );
+  const evidenceScore = computeEvidenceScore({
+    tokens: pf.tokenCount || Math.max(1, pf.textSample.split(/\s+/).length),
+    citations: pf.linkStats.citations,
+    quoteLike: pf.quoteLikeCount,
+    numericTokens: pf.numericTokenCount,
+    certaintyCues: tf.certaintyCue
+  });
+  const evidenceThin = clamp(1 - evidenceScore);
   return {
     diversity,
     confirmation,
@@ -109,7 +122,7 @@ export function computeLensPoint(
   evidenceThin: number
 ) {
   const evidence = clamp01(1 - evidenceThin);
-  const curation = computeCurationScore(pf, ev);
+  const curation = computeCurationScore(deriveCurationSignals(pf));
   const stanceMean = mean(history.rollingStance);
   const stanceDeviation = clamp01(Math.abs(tf.stanceProxy - stanceMean));
   const novelty = clamp01(1 - Math.max(0, ...history.recentSimilarities));
@@ -124,20 +137,59 @@ export function computeLensPoint(
   }
 }
 
-export function computeCurationScore(pf: PageFacts, ev: SessionEvents): number {
-  return sigmoid(
-    1.1 * Number(pf.hasInfiniteScroll) +
-      0.8 * pf.recBlockCount +
-      0.6 * Number(/(utm_|si=|algo=)/i.test(pf.url)) +
-      0.7 * (pf.extScriptVendors.length > 0 ? 1 : 0) +
-      0.9 * (ev.nextHop === 'recommended' ? 1 : 0) -
-      2.0
-  );
+export function computeEvidenceScore(
+  input: {
+    tokens: number;
+    citations: number;
+    quoteLike: number;
+    numericTokens: number;
+    certaintyCues: number;
+  },
+  weights = { c: 0.35, q: 0.25, n: 0.25, s: 0.15 }
+): number {
+  const tokens = Math.max(1, input.tokens);
+  const perCitation = perK(input.citations, tokens);
+  const perQuote = perK(input.quoteLike, tokens);
+  const perNumeric = perK(input.numericTokens, tokens);
+  const perCertainty = perK(input.certaintyCues, tokens);
+  const pC = minmax01(perCitation, EVIDENCE_MAX_PER_K.citationsPerK);
+  const pQ = minmax01(perQuote, EVIDENCE_MAX_PER_K.quoteLikePerK);
+  const pN = minmax01(perNumeric, EVIDENCE_MAX_PER_K.numericPerK);
+  const pS = minmax01(perCertainty, EVIDENCE_MAX_PER_K.certaintyCuePerK);
+  const raw = weights.c * pC + weights.q * pQ + weights.n * pN + weights.s * pS;
+  return clamp(raw);
+}
+
+export function computeCurationScore(signals: CurationSignals): number {
+  const z =
+    (signals.hasRecBlocks ? CURATION_WEIGHTS.hasRecBlocks : 0) +
+    (signals.hasInfiniteScroll ? CURATION_WEIGHTS.hasInfiniteScroll : 0) +
+    (signals.hasExtVendorScripts ? CURATION_WEIGHTS.hasExtVendorScripts : 0) +
+    (signals.hasUtmParams ? CURATION_WEIGHTS.hasUtmParams : 0);
+  return clamp(sigmoid(z));
 }
 
 function ratio(a: number, b: number) {
   if (b <= 0) return 0;
   return Math.max(0, Math.min(1, a / b));
+}
+
+function deriveCurationSignals(pf: PageFacts): CurationSignals {
+  return {
+    hasRecBlocks: pf.recBlockCount > 0,
+    hasInfiniteScroll: pf.hasInfiniteScroll,
+    hasExtVendorScripts: pf.extScriptVendors.length > 0,
+    hasUtmParams: UTM_PARAMS.test(pf.url)
+  };
+}
+
+function perK(count: number, tokens: number): number {
+  return count / Math.max(1, tokens / 1000);
+}
+
+function minmax01(value: number, maxValue: number): number {
+  const z = value / Math.max(1e-9, maxValue);
+  return Math.max(0, Math.min(1, z));
 }
 
 function perMinute(value: number, seconds: number) {
@@ -152,6 +204,10 @@ function sigmoid(x: number) {
 function clamp(value: number) {
   if (Number.isNaN(value)) return 0;
   return Math.max(0, Math.min(1, value));
+}
+
+function clamp01(value: number) {
+  return clamp(value);
 }
 
 function hhi(probs: Record<string, number>) {
@@ -182,11 +238,6 @@ function normalizeZ(values: number[]) {
   const std = Math.sqrt(variance / Math.max(values.length - 1, 1)) || 1;
   const score = values.reduce((acc, v) => acc + (v - meanValue) / std, 0) / values.length;
   return clamp(0.5 + score / 6);
-}
-
-function normalize(arr: number[]) {
-  const max = Math.max(...arr, EPS);
-  return arr.reduce((acc, v) => acc + v / max, 0) / arr.length;
 }
 
 function median(values: number[]) {

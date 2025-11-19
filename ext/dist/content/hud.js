@@ -107,6 +107,82 @@ function pickIconColor(input) {
   }
 }
 
+// src/common/phrase.ts
+var JA_STOPS = /* @__PURE__ */ new Set(["\u3053\u3068", "\u3082\u306E", "\u3053\u308C", "\u305D\u308C", "\u305F\u3081", "\u3088\u3046", "\u3055\u3093", "\u3067\u3059", "\u307E\u3059", "\u3059\u308B", "\u3044\u308B", "\u3042\u308B", "\u306A\u308B"]);
+var EN_STOPS = /* @__PURE__ */ new Set(["the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with", "by", "is", "are", "was", "were"]);
+function extractKeyphrases(title, bodySample, maxTerms = 5) {
+  const segmenter = typeof Intl.Segmenter !== "undefined" ? new Intl.Segmenter("ja", { granularity: "word" }) : null;
+  const tokens = [];
+  const pushTok = (t) => {
+    const s = t.trim();
+    if (!s) return;
+    if (/^[\p{P}\p{S}]+$/u.test(s)) return;
+    tokens.push(s);
+  };
+  const feed = (txt) => {
+    if (segmenter) {
+      for (const part of segmenter.segment(txt)) pushTok(part.segment);
+    } else {
+      for (const part of txt.split(/[\s\u3000、。・,.:;!?()\[\]{}"“”『』]+/)) pushTok(part);
+    }
+  };
+  feed(title);
+  feed(bodySample.slice(0, 800));
+  const score = /* @__PURE__ */ new Map();
+  tokens.forEach((token, index) => {
+    const isJa = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(token);
+    const isEn = /[A-Za-z]/.test(token);
+    if (isJa && (JA_STOPS.has(token) || token.length <= 1)) return;
+    if (isEn && (EN_STOPS.has(token.toLowerCase()) || token.length <= 2)) return;
+    const properBonus = /^[A-Z]/.test(token) || /[\p{Script=Han}][\p{Script=Katakana}]/u.test(token) ? 0.5 : 0;
+    const posBonus = Math.max(0, 1 - index / 20);
+    const next = (score.get(token) || 0) + 1 + properBonus + posBonus;
+    score.set(token, next);
+  });
+  return [...score.entries()].map(([text, sc]) => ({ text, score: sc })).filter((k) => k.text.length <= 12).sort((a, b) => b.score - a.score).slice(0, maxTerms);
+}
+
+// src/common/query.ts
+function buildAltPerspectiveQuery(title, bodySample, domain) {
+  const keys = extractKeyphrases(title, bodySample, 4).map((k) => `"${k.text}"`);
+  const terms = keys.length ? keys.join(" OR ") : `"${title.slice(0, 60)}"`;
+  return `(${terms}) -site:${domain} -site:news.google.com`;
+}
+function buildPrimarySourceQuery(title, bodySample) {
+  const keys = extractKeyphrases(title, bodySample, 3).map((k) => `"${k.text}"`);
+  const terms = keys.length ? keys.join(" OR ") : `"${title.slice(0, 60)}"`;
+  return `(${terms}) (site:gov OR site:edu OR site:doi.org) filetype:pdf`;
+}
+
+// src/common/perf.ts
+var Perf = class {
+  constructor() {
+    this.samples = [];
+  }
+  start(label) {
+    performance.mark(`${label}-s`);
+  }
+  end(label) {
+    performance.mark(`${label}-e`);
+    performance.measure(label, `${label}-s`, `${label}-e`);
+    const measures = performance.getEntriesByName(label);
+    const latest = measures[measures.length - 1];
+    if (latest) this.samples.push(latest.duration);
+    performance.clearMarks(`${label}-s`);
+    performance.clearMarks(`${label}-e`);
+    performance.clearMeasures(label);
+  }
+  p95() {
+    if (!this.samples.length) return 0;
+    const sorted = [...this.samples].sort((a, b) => a - b);
+    const idx = Math.ceil(0.95 * sorted.length) - 1;
+    return sorted[Math.max(0, idx)];
+  }
+  count() {
+    return this.samples.length;
+  }
+};
+
 // src/content/hud.ts
 var root = null;
 var wrap = null;
@@ -115,6 +191,8 @@ var panelVisible = false;
 var vizMode = "map";
 var weightCache = { diversity: 0.6, evidence: 0.7, arousal: 0.3 };
 var activeLens = "epistemic";
+var renderPerf = new Perf();
+var actionPerf = new Perf();
 function mountHud() {
   if (document.getElementById("cc-hud-host")) return;
   const host = document.createElement("div");
@@ -136,8 +214,11 @@ function mountHud() {
   });
 }
 function renderHud(state) {
+  renderPerf.start("hud-render");
   latestState = normalizeState(state);
   render();
+  renderPerf.end("hud-render");
+  maybeLogPerf("hud-render", renderPerf);
 }
 function render() {
   if (!wrap) return;
@@ -204,6 +285,18 @@ function toggleVizMode() {
   render();
 }
 function openAction(kind) {
+  if (kind === "counter" || kind === "evidence") {
+    const label = `hud-${kind}`;
+    actionPerf.start(label);
+    const query = buildQuery(kind);
+    if (query) {
+      window.open(`https://www.google.com/search?q=${encodeURIComponent(query)}`, "_blank");
+      actionPerf.end(label);
+      maybeLogPerf(label, actionPerf);
+      return;
+    }
+    actionPerf.end(label);
+  }
   const links = latestState?.actionLinks?.[kind] ?? [];
   const validLinks = links.filter(Boolean);
   const targets = validLinks.length ? validLinks : buildFallbackLinks(kind);
@@ -590,6 +683,22 @@ function buildFallbackLinks(kind) {
     `https://www.google.com/search?q=${encodeURIComponent(`${base} site:doi.org OR site:arxiv.org filetype:pdf`)}`,
     `https://www.google.com/search?q=${encodeURIComponent(`${base} site:.gov OR site:.edu OR site:*.go.jp`)}`
   ];
+}
+function buildQuery(kind) {
+  const meta = getPageMetaSnapshot();
+  const title = meta?.title || document.title || "";
+  const bodySample = meta?.bodySample || document.body?.innerText?.replace(/\s+/g, " ").slice(0, 2e3) || "";
+  const domain = meta?.domain || location.hostname || "";
+  if (!title && !bodySample) return null;
+  if (kind === "counter") {
+    return buildAltPerspectiveQuery(title, bodySample, domain);
+  }
+  return buildPrimarySourceQuery(title, bodySample);
+}
+function maybeLogPerf(label, perf) {
+  if (perf.count() >= 50) {
+    console.info(`[CC Perf] ${label} p95=${perf.p95().toFixed(1)}ms`);
+  }
 }
 function getPageMetaSnapshot() {
   return window.__ccPageMeta ?? null;

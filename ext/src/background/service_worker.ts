@@ -1,5 +1,4 @@
 import { computeBreakdown, computeLensPoint, computeScores } from '../common/scorer';
-import { buildAltQueries, buildEvidenceLinks, type SearchSeed } from '../common/featureizer';
 import type {
   FeatureBaselines,
   HistoryWindow,
@@ -18,6 +17,8 @@ import type {
 } from '../common/types';
 import { updateHistory } from './history';
 import { applyIconState, deriveStateColor, defaultThresholds } from '../common/icon';
+import { buildAltPerspectiveQuery, buildPrimarySourceQuery } from '../common/query';
+import { extractKeyphrases } from '../common/phrase';
 
 const DEFAULT_HISTORY: HistoryWindow = {
   domainProbs: {},
@@ -217,7 +218,6 @@ type BaselineSample = {
 };
 
 const BASELINE_KEY = 'cc:featureBaselines';
-
 async function updateFeatureBaselines(sample: BaselineSample): Promise<FeatureBaselines> {
   const stored = (await chrome.storage.local.get(BASELINE_KEY))[BASELINE_KEY] as FeatureBaselines | undefined;
   const prevCount = stored?.count ?? 0;
@@ -271,13 +271,17 @@ function median(values: number[]): number {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-function buildActionPayload(ctx: PageContext, pf: PageFacts, tf: TextFeatures): ActionLinks {
-  const seed = prepareSearchSeed(ctx, pf, tf);
-  const counter = buildAltQueries(seed);
-  const evidence = buildEvidenceLinks(seed);
+function buildActionPayload(ctx: PageContext, pf: PageFacts, _tf: TextFeatures): ActionLinks {
+  const title = pf.title || ctx.title || '';
+  const bodySample = pf.textSample || '';
+  const altQuery = buildAltPerspectiveQuery(title, bodySample, pf.domain || ctx.canonical);
+  const primaryQuery = buildPrimarySourceQuery(title, bodySample);
+  const counter = [`https://www.google.com/search?q=${encodeURIComponent(altQuery)}`];
+  const evidence = [`https://www.google.com/search?q=${encodeURIComponent(primaryQuery)}`];
+  const phrases = extractKeyphrases(title, bodySample, 4).map((k) => k.text);
   const debug = {
-    keyPhrases: seed.terms,
-    excludedDomains: seed.domain ? [seed.domain] : []
+    keyPhrases: phrases,
+    excludedDomains: pf.domain ? [pf.domain] : []
   };
   return { counter, evidence, debug };
 }
@@ -299,71 +303,4 @@ function buildSlrcBlock(scores: Scores, pf: PageFacts, reasons: HudReason[]): Sl
     risk = '大きな偏りは検出されていません。異なる視点を定期的に確認しましょう。';
   }
   return { state, risk, reasons: reasons.slice(0, 2) };
-}
-
-function dedupeStrings(values: string[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  values.forEach((value) => {
-    if (value && !seen.has(value)) {
-      seen.add(value);
-      out.push(value);
-    }
-  });
-  return out;
-}
-
-function hostnameFrom(url: string): string {
-  try {
-    return new URL(url).hostname;
-  } catch {
-    return url;
-  }
-}
-
-function prepareSearchSeed(ctx: PageContext, pf: PageFacts, tf: TextFeatures): SearchSeed {
-  const candidateLists = [
-    tf.topicTokens ?? [],
-    ctx.tokens ?? [],
-    tf.namedEntities ?? [],
-    ctx.entities ?? [],
-    pf.namedEntities ?? [],
-    [ctx.title ?? '', pf.title ?? '', pf.domain ?? '']
-  ];
-  const normalized = dedupeStrings(
-    candidateLists
-      .flat()
-      .map((term) => normalizeTerm(term))
-      .filter((term) => term && term.length > 1)
-  );
-  const fallbackTerms = (ctx.title || pf.title || pf.url || 'context')
-    .split(/[\s、。]+/)
-    .map((word) => word.trim())
-    .filter((word) => word.length > 1);
-  const terms = (normalized.length ? normalized : fallbackTerms).slice(0, 5);
-  const lang: 'ja' | 'en' = ctx.lang?.startsWith('ja') ? 'ja' : 'en';
-  const domain = hostnameFrom(ctx.canonical || pf.url || pf.domain);
-  const base = composeBaseString(terms.length ? terms : fallbackTerms.slice(0, 3));
-  return {
-    base: base || composeBaseString(fallbackTerms.slice(0, 3)) || 'context',
-    lang,
-    stance: tf.stanceProxy ?? 0,
-    domain,
-    doi: ctx.doi,
-    terms: terms.slice(0, 4)
-  };
-}
-
-function composeBaseString(terms: string[]): string {
-  const cleaned = terms
-    .map((term) => term.replace(/\s+/g, ' ').trim())
-    .filter(Boolean)
-    .slice(0, 4);
-  if (!cleaned.length) return '';
-  return cleaned.map((term) => (/\s/.test(term) ? `"${term}"` : term)).join(' ');
-}
-
-function normalizeTerm(term: string | null | undefined): string {
-  if (!term) return '';
-  return term.replace(/\s+/g, ' ').trim();
 }

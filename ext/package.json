@@ -5,11 +5,12 @@
   "type": "module",
   "scripts": {
     "clean": "rm -rf dist",
-    "build": "npm run clean && node build.mjs",
+    "build:pilot": "esbuild src/pilot.ts --bundle --outfile=dist/pilot.js --format=iife --target=es2020",
+    "build": "npm run clean && npm run build:pilot && node build.mjs && cp src/cc-v2.css dist/cc-v2.css",
     "dev": "nodemon --watch src --ext ts,html,css --exec \"node build.mjs\""
   },
   "devDependencies": {
-    "esbuild": "^0.21.5",
+    "esbuild": "^0.23.0",
     "nodemon": "^3.1.4",
     "typescript": "^5.5.4"
   }
